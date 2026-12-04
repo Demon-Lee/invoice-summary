@@ -14,7 +14,7 @@ except ModuleNotFoundError:
     pdfplumber = None
 
 
-SHIPPING_FEE_KEYWORDS = ("配送费", "运费", "快递费", "物流费", "邮费", "运输费")
+SHIPPING_FEE_KEYWORDS = ("配送费", "运费", "快递费", "快件费", "物流费", "邮费", "运输费")
 
 INVOICE_NUMBER_PATTERN = re.compile(
     r"发\s*票\s*号\s*码\s*[：:]\s*([0-9]{8,20})"
@@ -119,7 +119,10 @@ def _merge_detail_into_row(row: dict, amount: Decimal, tax: Decimal) -> None:
 
 def _is_shipping_fee(detail: dict) -> bool:
     name = str(detail.get("name") or "")
-    return any(keyword in name for keyword in SHIPPING_FEE_KEYWORDS)
+    specification = str(detail.get("spec") or "").strip()
+    # Some issuers repeat the product name and label the charge in the spec.
+    # Only a standalone fee label in that column identifies a fee row.
+    return specification in SHIPPING_FEE_KEYWORDS or any(keyword in name for keyword in SHIPPING_FEE_KEYWORDS)
 
 
 def build_rows(sequence: int, seller: str, details: list[dict]) -> list[dict]:
@@ -897,6 +900,38 @@ def _parse_detail_line(line, spec_continuation=""):
     return detail
 
 
+def _parse_detail_with_coordinates(line, continuation, words, chars):
+    detail = _parse_detail_line(line, continuation)
+    if detail is not None:
+        return detail
+
+    tokens = line.split()
+    if len(tokens) < 5 or not re.fullmatch(r"[0-9]+\.[0-9]+", tokens[-4]):
+        return None
+    # Identify this same visual row before using its glyphs. A match on the
+    # amount alone would mix up repeated products or equal-priced items.
+    matching = [row for row in _visual_rows(words, tolerance=4)
+                if [word["text"] for word in row] == tokens]
+    if len(matching) != 1:
+        return None
+    merged_word = matching[0][-4]
+    left, right = DETAIL_COLUMN_BOUNDS["quantity"][0], DETAIL_COLUMN_BOUNDS["unit_price"][1]
+    if not left <= merged_word["x0"] < merged_word["x1"] <= right:
+        return None
+    midpoint = (merged_word["top"] + merged_word["bottom"]) / 2
+    segments = _character_segments(chars, midpoint)
+    if len(segments) != 2 or "".join(segments) != tokens[-4]:
+        return None
+    try:
+        split = _split_merged_quantity_price(tokens[-4], _as_decimal(tokens[-3]))
+    except DecimalException:
+        return None
+    if split != tuple(segments):
+        return None
+    tokens[-4:-3] = split
+    return _parse_detail_line(" ".join(tokens), continuation)
+
+
 def _multipage_details(page_texts, page_words, page_chars, pdf_path):
     details, exceptions = [], []
     markers = ("项目名称", "货物或应税劳务、服务名称")
@@ -908,7 +943,7 @@ def _multipage_details(page_texts, page_words, page_chars, pdf_path):
         lines = _invoice_detail_lines(text)
         page_details = []
         for line, continuation in lines:
-            detail = _parse_detail_line(line, continuation)
+            detail = _parse_detail_with_coordinates(line, continuation, words, chars)
             if detail is None:
                 exceptions.append(_exception(pdf_path, "detail", f"第 {page_index + 1} 页明细无法识别: {line}"))
             else:
@@ -998,20 +1033,16 @@ def extract_pdf_record(pdf_path, sequence):
         exceptions.append(_exception(pdf_path, "grand_total", "required grand total could not be parsed"))
 
     details = []
-    text_spec_continuations = []
-    for line, spec_continuation in (_invoice_detail_lines(text) if len(page_texts) == 1 else []):
-        detail = _parse_detail_line(line, spec_continuation)
-        if detail is None:
-            exceptions.append(
-                _exception(pdf_path, "detail", f"required detail values could not be parsed: {line}")
-            )
-        else:
-            details.append(detail)
-            text_spec_continuations.append(spec_continuation)
-    for detail, text_spec_continuation, continuation in zip(
-        details, text_spec_continuations, _wrapped_detail_continuations(page_words)
-    ):
-        _apply_detail_continuation(detail, continuation, text_spec_continuation)
+    if len(page_texts) == 1:
+        continuations = _wrapped_detail_continuations(page_words)
+        for index, (line, spec_continuation) in enumerate(_invoice_detail_lines(text)):
+            detail = _parse_detail_with_coordinates(line, spec_continuation, page_words[0], page_chars[0])
+            if detail is None:
+                exceptions.append(_exception(pdf_path, "detail", f"required detail values could not be parsed: {line}"))
+            else:
+                if index < len(continuations):
+                    _apply_detail_continuation(detail, continuations[index], spec_continuation)
+                details.append(detail)
     if len(page_texts) > 1:
         details, page_exceptions = _multipage_details(page_texts, page_words, page_chars, pdf_path)
         exceptions.extend(page_exceptions)
