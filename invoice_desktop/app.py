@@ -510,11 +510,17 @@ class App:
         self._preview_input_text = (self.pdf.get(), self.book.get())
         self._update_preview_button(preview)
         self._render_table(preview.payload, corrections=preview.corrections)
-        self._correction_hint_enabled = bool(any(record.get("rows") for record in preview.payload.get("records", [])) and not preview.resume_pending)
+        duplicates = [item["message"] for item in preview.payload.get("exceptions", [])
+                      if item.get("field") == "duplicate_invoice"]
+        self._correction_hint_enabled = bool(any(record.get("rows") for record in preview.payload.get("records", []))
+                                             and not preview.resume_pending and not duplicates)
         invoices = len(preview.payload.get("records", []))
         rows = sum(len(r.get("rows", [])) for r in preview.payload.get("records", []))
-        self._update_metrics(preview.payload, preview.total, preview.corrections)
-        self.summary.set(f"{invoices} 张发票 · 整批重填 {rows} 条明细 · 本批合计 ¥{preview.total} · 人工校正 {len(preview.corrections)} 条")
+        self._update_metrics(None if duplicates else preview.payload, preview.total, preview.corrections)
+        if duplicates:
+            self.summary.set("发票查重待核对")
+        else:
+            self.summary.set(f"{invoices} 张发票 · 整批重填 {rows} 条明细 · 本批合计 ¥{preview.total} · 人工校正 {len(preview.corrections)} 条")
         skipped = preview.payload.get("skipped_files", [])
         if skipped:
             self.summary.set(self.summary.get() + f" · 已跳过 {len(skipped)} 份非发票 PDF")
@@ -543,7 +549,11 @@ class App:
         if preview.clean and preview.has_changes:
             self.execute.configure(state="normal")
         phase = phase or ("只读预览" if notify else "校正检查")
-        if not preview.clean:
+        if duplicates:
+            listing = "\n\n".join(filter(None, (*duplicates, popup_notice)))
+            self._complete_stage("warning", "发票查重待核对", "请核对以下文件。确认是同一张发票后，在所选文件夹内只留一份，再重新预览。",
+                                 notify=notify, reason=listing)
+        elif not preview.clean:
             self._complete_stage("warning", f"{phase}完成，发现 {len(preview.issues)} 项异常", "暂不能执行，解决问题后请重新检查。", notify=notify, diagnostic=preview.issues[0], reason=popup_notice)
         elif preview.has_changes:
             next_step = "检测到上次处理未完成，点击“执行处理”继续。" if preview.resume_pending else "双击明细可人工校正；核对后点击“执行处理”。文件尚未改动。"

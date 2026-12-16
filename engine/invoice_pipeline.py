@@ -20,6 +20,7 @@ INVOICE_NUMBER_PATTERN = re.compile(
     r"发\s*票\s*号\s*码\s*[：:]\s*([0-9]{8,20})"
 )
 INVOICE_NUMBER_LABEL_PATTERN = re.compile(r"发\s*票\s*号\s*码\s*[：:]")
+INVOICE_CODE_PATTERN = re.compile(r"发\s*票\s*代\s*码\s*[：:]?\s*([0-9]{12}|[0-9]{10})(?![0-9])")
 STANDALONE_20_DIGIT_PATTERN = re.compile(r"(?<![0-9])([0-9]{20})(?![0-9])")
 VERIFICATION_PLATFORM_MARKERS = (
     "国家税务总局全国增值税发票查验平台",
@@ -349,6 +350,44 @@ def record_filename_project(record: dict) -> str:
 
 def _exception(pdf_path, field, message):
     return {"pdf": str(pdf_path), "field": field, "message": message}
+
+
+def _duplicate_invoice_issues(records):
+    """Flag same-batch copies using the ticket's identity, not the PDF name."""
+    by_number = {}
+    for record in records:
+        number = str(record.get("invoice_number") or "").strip()
+        if re.fullmatch(r"[0-9]{8,20}", number):
+            by_number.setdefault(number, []).append(record)
+
+    def issue(description, group):
+        paths = [Path(record["pdf"]) for record in group]
+        labels = [path.name for path in paths]
+        if len(set(labels)) != len(labels):
+            labels = [str(path) for path in paths]
+        files = "\n".join(f"- {label}" for label in labels)
+        return _exception("", "duplicate_invoice", f"{description}\n{files}")
+
+    issues = []
+    for number, group in by_number.items():
+        if len(group) < 2:
+            continue
+        if len(number) == 20:
+            issues.append(issue(f"重复发票 · 票号 {number}", group))
+            continue
+
+        by_code = {}
+        for record in group:
+            code = str(record.get("invoice_code") or "").strip()
+            key = code if re.fullmatch(r"(?:[0-9]{10}|[0-9]{12})", code) else None
+            by_code.setdefault(key, []).append(record)
+        if None in by_code:
+            issues.append(issue(f"疑似重复发票 · 票号 {number} 相同，部分文件缺少可核对的发票代码", group))
+            continue
+        for code, copies in by_code.items():
+            if len(copies) > 1:
+                issues.append(issue(f"重复发票 · 票号 {number}，发票代码 {code}", copies))
+    return issues
 
 
 def _as_decimal(value):
@@ -1074,12 +1113,15 @@ def extract_pdf_record(pdf_path, sequence):
         rows = build_rows(sequence, seller, details)
     except ValueError as error:
         return None, [_exception(pdf_path, "details", str(error))]
+    invoice_number = invoice_numbers[0]
+    legacy_codes = set(INVOICE_CODE_PATTERN.findall(text)) if len(invoice_number) != 20 else set()
     return (
         {
             "pdf": str(pdf_path),
             "sequence": sequence,
             "seller": seller,
-            "invoice_number": invoice_numbers[0],
+            "invoice_number": invoice_number,
+            **({"invoice_code": legacy_codes.pop()} if len(legacy_codes) == 1 else {}),
             "grand_total": format(grand_total, ".2f"),
             "detail_total": format(detail_total, ".2f"),
             "details": details,
@@ -1306,6 +1348,9 @@ def main(argv=None):
         payload["exceptions"].extend(source.get("exceptions", []))
         payload["exceptions"].extend(exceptions)
         payload["exceptions"].extend(batch_exceptions)
+        _extend_unique_exceptions(payload["exceptions"], _duplicate_invoice_issues(payload["records"]))
+        if any(item.get("field") == "duplicate_invoice" for item in payload["exceptions"]):
+            payload["batch_verification"]["status"] = "failed"
         _write_json(payload, arguments.report)
         return 0
 
@@ -1340,6 +1385,7 @@ def main(argv=None):
             if record is not None:
                 payload["records"].append(record)
 
+    _extend_unique_exceptions(payload["exceptions"], _duplicate_invoice_issues(payload["records"]))
     pairs = [
         (Path(record["pdf"]), record_filename_project(record))
         for record in payload["records"]
@@ -1349,7 +1395,8 @@ def main(argv=None):
     )
     payload["rename_plan"] = _validate_combined_rename_plan(payload["rename_plan"])
 
-    if arguments.command == "rename" and arguments.apply:
+    if (arguments.command == "rename" and arguments.apply
+            and not any(item.get("field") == "duplicate_invoice" for item in payload["exceptions"])):
         payload["exceptions"].extend(_apply_rename_entries(payload["rename_plan"]))
 
     _write_json(payload, arguments.report)

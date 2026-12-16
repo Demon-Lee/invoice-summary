@@ -1,8 +1,8 @@
 {
   "format_version": 3,
   "files": {
-    "SKILL.md": "91fe06220a80a402d076755cfb1b0bafa1a454b9e09e9a79931f682cb865271d",
-    "invoice_pipeline.py": "c79b80787d91877638d894a944cf1aa27df48870e30111a15a762b68f7aa424a",
+    "SKILL.md": "40f0fa94831f48eaf4303664e051be8cb90c69cccfd9f9fe3611afc5f636efb9",
+    "invoice_pipeline.py": "9653f923ca035483b64df20a55d6aa2f5bb301cd5980f947ad90371fb44d629b",
     "collect_excel_totals.py": "da91dc743d0d6350d0856d2025ede74fb63cf811ffa947dcffb934b92a0b6064",
     "apply_mixed_fonts_excel.ps1": "9ddc063ec93db575a9d433f85db677601cfabffcbdf7be5e66ae1488eb843318",
     "template_rules.json": "624304c76bab635ce46b71bdd67ed9bd1acbd98fb417e68a1d73b782b82f0ba7"
@@ -14,5 +14,5 @@
     "workbook_contract_version": 1,
     "template_rules_contract_version": 1
   },
-  "version": "47bd6d85f6e9"
+  "version": "90097bb8debc"
 }

@@ -23,6 +23,7 @@ Coordinate `scripts/invoice_pipeline.py` and `scripts/write_summary.mjs`. Treat 
 - A tax-rate field of `\u514d\u7a0e` or `\u4e0d\u5f81\u7a0e` means a valid zero-tax detail. If the PDF omits a unit, write a blank unit cell without raising an exception.
 - 广东电子发票的销方可与深圳版处于同一侧或下方的销方区域。若“名称：”被 PDF 拆为相邻坐标文字（如“名”“称”“：”），按同一视觉行重组标签；买卖方左右并列时选最右标签、上下排列时选最下标签，并只读取该标签后的同一行名称。无法同时确认标签和候选值时保留销方解析异常。
 - 同一发票中的同序号、同产品名称、同规格型号明细必须保留为独立明细行，按发票原始顺序写入；不得因键重复而合并或跳过。
+- 同一批次内，20 位数电发票按完整票号查重，旧式发票按发票代码和号码的组合查重。旧式号码重复而部分文件的代码无法确认时，提示疑似重复。预览列出对应 PDF 文件，核对完成并重新预览通过后才允许改名、填表和汇总。
 - 数量为空时写入 1，并按金额除以 1 写入单价公式；零数量或非空非数值数量仍作为异常处理。
 - For a wrapped `*\u7c7b\u522b*\u9879\u76ee\u540d\u79f0`, reconstruct the complete value from adjacent project-column words before deleting the two-asterisk category. This reconstructed project name is used for both the Excel product name and the PDF filename's project-name portion.
 - 正常文本解析和坐标回退解析都要核对名称与规格的列归属：同一视觉行内完全位于项目名称列的普通文字片段，即使不含星号，也必须合入名称；规格取规格列实际文字，不按空格分词推断。按坐标保留同一视觉行的可见空格，跨行只去掉排版换行，不额外补空格；跨列的文字片段不能仅凭起点坐标当作名称。例如名称列首行 `VG101 VGA公`、次行 `对公线 1米`，规格列 `11673`，应得到名称 `VG101 VGA公对公线 1米`、规格 `11673`，同步用于 Excel 与 PDF 文件名。金额一致不能证明名称和规格正确，仍需核对这两个字段。
